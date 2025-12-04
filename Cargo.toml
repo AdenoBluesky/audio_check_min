@@ -1,0 +1,17 @@
+[package]
+name = "audio_check_min"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+axum = { version = "0.7", features = ["json"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+alsa = "0.8"
+anyhow = "1"
+
+[target.armv7-unknown-linux-gnueabihf]
+linker = "/home/adeno/develop/licheepi-dev/buildroot-2025.02.6-2/output/host/bin/arm-linux-gcc"
+ar     = "/home/adeno/develop/licheepi-dev/buildroot-2025.02.6-2/output/host/bin/arm-linux-gcc-ar"
+
