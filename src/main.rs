@@ -49,7 +49,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/play/stop", post(stop_play))
         // WebUI (埋め込み静的ファイルを返す)
         // ※ 最後の catch-all として定義
-        .route("/*path", get(embedded_asset))
+        .route("/", get(embedded_asset))
         .with_state(state);
 
     let listener = TcpListener::bind("0.0.0.0:8082").await?;
