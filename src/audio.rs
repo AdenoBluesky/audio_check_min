@@ -11,6 +11,9 @@ use tokio::task::JoinHandle;
 use alsa::pcm::{Access, Format, HwParams, PCM};
 use alsa::{Direction, ValueOr};
 use alsa::nix::errno::Errno;
+use alsa::mixer::{Mixer, SelemChannelId, SelemId};
+use anyhow::Context;
+
 
 use crate::AudioCommand; // main.rs で定義している enum を参照
 
@@ -77,6 +80,59 @@ pub async fn run_audio_worker(
     }
 
     Ok(())
+}
+
+/// ★ ココを環境に合わせて変更してください
+const MIXER_CARD: &str = "default";          // "hw:0" でも OK
+const MIXER_SELEM_NAME: &str = "Headphone";    // ← amixer scontrols の表示名に合わせる
+const MIXER_SELEM_INDEX: u32 = 0;            // ほとんどの環境は 0
+
+fn with_mixer<F, T>(f: F) -> anyhow::Result<T>
+where
+    F: FnOnce(&alsa::mixer::Selem<'_>) -> anyhow::Result<T>,
+{
+    let mixer = Mixer::new(MIXER_CARD, false)
+        .context("failed to open ALSA mixer")?;
+    let sid = SelemId::new(MIXER_SELEM_NAME, MIXER_SELEM_INDEX);
+    let selem = mixer
+        .find_selem(&sid)
+        .with_context(|| format!("mixer selem not found: {}:{}", MIXER_SELEM_NAME, MIXER_SELEM_INDEX))?;
+
+    f(&selem)
+}
+
+// ミュート ON/OFF
+pub fn set_mute(mute: bool) -> anyhow::Result<()> {
+    let mut mixer = Mixer::new("default", false)
+        .context("open mixer 'default' failed")?;
+
+    let sid = SelemId::new(MIXER_SELEM_NAME, MIXER_SELEM_INDEX as u32);
+    let selem = mixer
+        .find_selem(&sid)
+        .context("selem not found")?;
+
+    // 1 = 有効, 0 = 無効 なので注意
+    let val = if mute { 0 } else { 1 };
+
+    selem
+        .set_playback_switch_all(val)
+        .context("set playback switch failed")?;
+
+    Ok(())
+}
+
+/// 音量を 0〜100 (%) で設定
+pub fn set_volume(percent: u8) -> anyhow::Result<()> {
+    let percent = percent.min(100);
+
+    with_mixer(|selem| {
+        let (min, max) = selem.get_playback_volume_range();
+        let vol = min + (max - min) * (percent as i64) / 100;
+
+        selem.set_playback_volume(SelemChannelId::FrontLeft, vol)?;
+        selem.set_playback_volume(SelemChannelId::FrontRight, vol)?;
+        Ok(())
+    })
 }
 
 /// ここで 440Hz のテストトーンを鳴らす
