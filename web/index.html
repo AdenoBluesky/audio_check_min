@@ -101,6 +101,13 @@
       <button id="btn-unmute" class="neutral">Unmute</button>
     </div>
 
+    <div class="btn2-row">
+      <button id="btn-mute-l">Mute L</button>
+      <button id="btn-unmute-l">Unmute L</button>
+      <button id="btn-mute-r">Mute R</button>
+      <button id="btn-unmute-r">Unmute R</button>
+    </div>
+
     <div class="volume-block">
       <div class="volume-label">
         <span>Volume</span>
@@ -119,6 +126,9 @@
   </div>
 
   <script>
+    let muteL = false;
+    let muteR = false;
+
     const btnPlay = document.getElementById("btn-play");
     const btnStop = document.getElementById("btn-stop");
     const btnMute = document.getElementById("btn-mute");
@@ -156,6 +166,9 @@
         throw e;
       }
     }
+    async function applyMuteLR() {
+      await apiPost("/api/mute_lr", { left: muteL, right: muteR });
+    }
 
     btnPlay.addEventListener("click", async () => {
       setStatus("PLAY 要求中...");
@@ -180,6 +193,30 @@
       setStatus("Unmute 要求中...");
       await apiPost("/api/unmute");
       setStatus("Unmuted");
+    });
+
+    document.getElementById("btn-mute-l").addEventListener("click", async () => {
+      muteL = true;
+      await applyMuteLR();
+      setStatus("Left muted");
+    });
+
+    document.getElementById("btn-unmute-l").addEventListener("click", async () => {
+      muteL = false;
+      await applyMuteLR();
+      setStatus("Left unmuted");
+    });
+
+    document.getElementById("btn-mute-r").addEventListener("click", async () => {
+      muteR = true;
+      await applyMuteLR();
+      setStatus("Right muted");
+    });
+
+    document.getElementById("btn-unmute-r").addEventListener("click", async () => {
+      muteR = false;
+      await applyMuteLR();
+      setStatus("Right unmuted");
     });
 
     // ボリュームスライダー（簡易デバウンス付き）

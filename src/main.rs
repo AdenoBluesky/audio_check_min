@@ -25,6 +25,7 @@ struct AppState {
 enum AudioCommand {
     StartPlay,
     StopPlay,
+    SetChannelMute { left: bool, right: bool },
 }
 
 #[derive(RustEmbed)]
@@ -36,6 +37,29 @@ use serde_json::Value;
 #[derive(Deserialize)]
 struct VolumeRequest {
     volume: u8,   // 0〜100 を想定
+}
+
+#[derive(Deserialize)]
+struct MuteLRRequest {
+    left: bool,
+    right: bool,
+}
+#[derive(Deserialize)]
+struct ChannelMuteRequest {
+    left: bool,
+    right: bool,
+}
+
+async fn set_channel_mute(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ChannelMuteRequest>,
+) -> Json<Value> {
+    let _ = state.cmd_tx.send(AudioCommand::SetChannelMute {
+        left: req.left,
+        right: req.right,
+    }).await;
+
+    Json(serde_json::json!({ "ok": true, "left": req.left, "right": req.right }))
 }
 
 #[tokio::main]
@@ -58,6 +82,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/volume", post(set_volume)) 
         .route("/api/mute",       post(mute))
         .route("/api/unmute",     post(unmute))
+        .route("/api/mute_lr", post(set_mute_lr))
+        .route("/api/channel_mute", post(set_channel_mute))
         // WebUI (埋め込み静的ファイルを返す)
         // ※ 最後の catch-all として定義
         .route("/", get(embedded_asset))
@@ -138,6 +164,18 @@ async fn unmute() -> Json<Value> {
                 "mute": false,
                 "error": e.to_string(),
             }))
+        }
+    }
+}
+
+async fn set_mute_lr(Json(req): Json<MuteLRRequest>) -> Json<Value> {
+    let result = audio::set_mute_lr(req.left, req.right);
+
+    match result {
+        Ok(()) => Json(serde_json::json!({ "ok": true, "left": req.left, "right": req.right })),
+        Err(e) => {
+            eprintln!("[audio] set_mute_lr error: {e:?}");
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() }))
         }
     }
 }

@@ -37,6 +37,11 @@ pub async fn run_audio_worker(
                     eprintln!("[audio] already playing, ignore StartPlay");
                     continue;
                 }
+                
+                // 再生時に自動でミュート解除する実装にしているならここで
+                if let Err(e) = set_mute(false) {
+                    eprintln!("[audio] auto-unmute failed: {e:?}");
+                }
 
                 let stop_flag = Arc::new(AtomicBool::new(false));
                 let stop_for_thread = stop_flag.clone();
@@ -66,8 +71,22 @@ pub async fn run_audio_worker(
                             eprintln!("[audio] join error: {e:?}");
                         }
                     }
+
+                    // 停止時に自動でミュート
+                    if let Err(e) = set_mute(true) {
+                        eprintln!("[audio] auto-mute failed: {e:?}");
+                    }
+
                 } else {
                     eprintln!("[audio] StopPlay but not playing");
+                }
+            }
+
+            AudioCommand::SetChannelMute { left, right } => {
+                if let Err(e) = set_mute_lr(left, right) {
+                    eprintln!("[audio] set_mute_lr failed: {e:?}");
+                } else {
+                    eprintln!("[audio] set_mute_lr left={left} right={right}");
                 }
             }
         }
@@ -103,7 +122,7 @@ where
 
 // ミュート ON/OFF
 pub fn set_mute(mute: bool) -> anyhow::Result<()> {
-    let mut mixer = Mixer::new("default", false)
+    let mixer = Mixer::new("default", false)
         .context("open mixer 'default' failed")?;
 
     let sid = SelemId::new(MIXER_SELEM_NAME, MIXER_SELEM_INDEX as u32);
@@ -119,6 +138,37 @@ pub fn set_mute(mute: bool) -> anyhow::Result<()> {
         .context("set playback switch failed")?;
 
     Ok(())
+}
+
+/// 左右それぞれのミュートを設定
+/// left=true で左をミュート、right=true で右をミュート
+pub fn set_mute_lr(left: bool, right: bool) -> anyhow::Result<()> {
+    with_mixer(|selem| {
+        // ALSA の playback switch は 1=ON(鳴る), 0=OFF(ミュート)
+        let l_val = if left { 0 } else { 1 };
+        let r_val = if right { 0 } else { 1 };
+
+        // FrontLeft/FrontRight が無い環境もあるので、失敗したら all へフォールバック
+        let mut ok = true;
+
+        if selem.set_playback_switch(SelemChannelId::FrontLeft, l_val).is_err() {
+            ok = false;
+        }
+        if selem.set_playback_switch(SelemChannelId::FrontRight, r_val).is_err() {
+            ok = false;
+        }
+
+        if !ok {
+            // チャンネル別が無理なら「両方同じ」になっちゃうけど致命的に落とさない
+            // (必要ならここは Err にしてもOK)
+            eprintln!("[audio] per-channel mute not supported, fallback to set_playback_switch_all()");
+            // どちらかがミュートなら全体ミュート、両方解除なら全体解除、という扱いにする
+            let all = if left || right { 0 } else { 1 };
+            selem.set_playback_switch_all(all)?;
+        }
+
+        Ok(())
+    })
 }
 
 /// 音量を 0〜100 (%) で設定
