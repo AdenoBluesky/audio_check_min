@@ -1,24 +1,41 @@
 mod audio;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::{
+    Json, Router,
     body::Body,
     extract::State,
-    http::{header, StatusCode, Uri},
+    http::{StatusCode, Uri, header},
     response::Response,
     routing::{get, post},
-    Json, Router,
 };
 use mime_guess;
 use rust_embed::RustEmbed;
+use serde::Deserialize;
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
-use serde::Deserialize;
 
 #[derive(Clone)]
 struct AppState {
     cmd_tx: mpsc::Sender<AudioCommand>,
+    status: Arc<Mutex<AudioStatus>>,
+}
+
+impl AppState {
+    async fn send_command(&self, cmd: AudioCommand) -> Result<(), StatusCode> {
+        self.cmd_tx
+            .send(cmd)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    }
+
+    fn update_status(&self, f: impl FnOnce(&mut AudioStatus)) {
+        if let Ok(mut status) = self.status.lock() {
+            f(&mut status);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -28,15 +45,32 @@ enum AudioCommand {
     SetChannelMute { left: bool, right: bool },
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+struct AudioStatus {
+    playing: bool,
+    volume: u8, // 0-100
+    mute_left: bool,
+    mute_right: bool,
+}
+
+impl Default for AudioStatus {
+    fn default() -> Self {
+        Self {
+            playing: false,
+            volume: 80,
+            mute_left: false,
+            mute_right: false,
+        }
+    }
+}
+
 #[derive(RustEmbed)]
 #[folder = "web/"] // プロジェクト内の ./web フォルダを埋め込む
 struct Asset;
 
-use serde_json::Value;
-
 #[derive(Deserialize)]
 struct VolumeRequest {
-    volume: u8,   // 0〜100 を想定
+    volume: u8, // 0〜100 を想定
 }
 
 #[derive(Deserialize)]
@@ -44,46 +78,55 @@ struct MuteLRRequest {
     left: bool,
     right: bool,
 }
-#[derive(Deserialize)]
-struct ChannelMuteRequest {
-    left: bool,
-    right: bool,
-}
 
-async fn set_channel_mute(
+async fn mute_lr(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<ChannelMuteRequest>,
-) -> Json<Value> {
-    let _ = state.cmd_tx.send(AudioCommand::SetChannelMute {
-        left: req.left,
-        right: req.right,
-    }).await;
+    Json(req): Json<MuteLRRequest>,
+) -> Result<Json<Value>, StatusCode> {
+    state
+        .send_command(AudioCommand::SetChannelMute {
+            left: req.left,
+            right: req.right,
+        })
+        .await?;
 
-    Json(serde_json::json!({ "ok": true, "left": req.left, "right": req.right }))
+    state.update_status(|status| {
+        status.mute_left = req.left;
+        status.mute_right = req.right;
+    });
+
+    Ok(Json(json!({
+        "ok": true,
+        "left": req.left,
+        "right": req.right
+    })))
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let (cmd_tx, cmd_rx) = mpsc::channel::<AudioCommand>(16);
 
-    // ALSA 再生ワーカーを起動
-    tokio::spawn(async move {
-        if let Err(e) = audio::run_audio_worker(cmd_rx).await {
-            eprintln!("audio worker error: {e:?}");
+    let status = Arc::new(Mutex::new(AudioStatus::default()));
+
+    // ALSA 再生ワーカー
+    tokio::spawn({
+        let status_for_worker = status.clone();
+        async move {
+            if let Err(e) = audio::run_audio_worker(cmd_rx, status_for_worker).await {
+                eprintln!("audio worker error: {e:?}");
+            }
         }
     });
 
-    let state = Arc::new(AppState { cmd_tx });
+    let state = Arc::new(AppState { cmd_tx, status });
 
     let app = Router::new()
         // API エンドポイント
         .route("/api/play/start", post(start_play))
         .route("/api/play/stop", post(stop_play))
-        .route("/api/volume", post(set_volume)) 
-        .route("/api/mute",       post(mute))
-        .route("/api/unmute",     post(unmute))
-        .route("/api/mute_lr", post(set_mute_lr))
-        .route("/api/channel_mute", post(set_channel_mute))
+        .route("/api/volume", post(set_volume))
+        .route("/api/mute_lr", post(mute_lr))
+        .route("/api/status", get(get_status))
         // WebUI (埋め込み静的ファイルを返す)
         // ※ 最後の catch-all として定義
         .route("/", get(embedded_asset))
@@ -99,19 +142,20 @@ async fn main() -> anyhow::Result<()> {
 
 // ---- API ハンドラ ----
 
-async fn start_play(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    let _ = state.cmd_tx.send(AudioCommand::StartPlay).await;
-    Json(serde_json::json!({ "ok": true }))
+async fn start_play(State(state): State<Arc<AppState>>) -> Result<Json<Value>, StatusCode> {
+    state.send_command(AudioCommand::StartPlay).await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
-async fn stop_play(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    let _ = state.cmd_tx.send(AudioCommand::StopPlay).await;
-    Json(serde_json::json!({ "ok": true }))
+async fn stop_play(State(state): State<Arc<AppState>>) -> Result<Json<Value>, StatusCode> {
+    state.send_command(AudioCommand::StopPlay).await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn set_volume(
+    State(state): State<Arc<AppState>>,
     Json(req): Json<VolumeRequest>,
-) -> Json<Value> {
+) -> Result<Json<Value>, StatusCode> {
     // 0〜100 でクランプ
     let vol = req.volume.clamp(0, 100);
 
@@ -120,64 +164,27 @@ async fn set_volume(
 
     match result {
         Ok(()) => {
-            Json(serde_json::json!({
+            state.update_status(|status| status.volume = vol);
+
+            Ok(Json(json!({
                 "ok": true,
                 "volume": vol,
-            }))
+            })))
         }
         Err(e) => {
             eprintln!("[audio] set_volume error: {e:?}");
-            Json(serde_json::json!({
+            Ok(Json(json!({
                 "ok": false,
                 "volume": vol,
                 "error": e.to_string(),
-            }))
+            })))
         }
     }
 }
 
-// ミュートON
-async fn mute() -> Json<Value> {
-    let result = audio::set_mute(true);
-    match result {
-        Ok(()) => Json(serde_json::json!({ "ok": true, "mute": true })),
-        Err(e) => {
-            eprintln!("[audio] mute error: {e:?}");
-            Json(serde_json::json!({
-                "ok": false,
-                "mute": true,
-                "error": e.to_string(),
-            }))
-        }
-    }
-}
-
-// ミュートOFF
-async fn unmute() -> Json<Value> {
-    let result = audio::set_mute(false);
-    match result {
-        Ok(()) => Json(serde_json::json!({ "ok": true, "mute": false })),
-        Err(e) => {
-            eprintln!("[audio] unmute error: {e:?}");
-            Json(serde_json::json!({
-                "ok": false,
-                "mute": false,
-                "error": e.to_string(),
-            }))
-        }
-    }
-}
-
-async fn set_mute_lr(Json(req): Json<MuteLRRequest>) -> Json<Value> {
-    let result = audio::set_mute_lr(req.left, req.right);
-
-    match result {
-        Ok(()) => Json(serde_json::json!({ "ok": true, "left": req.left, "right": req.right })),
-        Err(e) => {
-            eprintln!("[audio] set_mute_lr error: {e:?}");
-            Json(serde_json::json!({ "ok": false, "error": e.to_string() }))
-        }
-    }
+async fn get_status(State(state): State<Arc<AppState>>) -> Json<AudioStatus> {
+    let st = state.status.lock().unwrap().clone();
+    Json(st)
 }
 
 // ---- 埋め込み静的ファイル配信 ----

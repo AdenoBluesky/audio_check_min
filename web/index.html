@@ -6,8 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <style>
     body {
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
-        sans-serif;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       background: #f4f6fb;
       margin: 0;
       padding: 0;
@@ -16,6 +15,7 @@
       justify-content: center;
       height: 100vh;
     }
+
     .card {
       background: #ffffff;
       padding: 24px 28px;
@@ -24,19 +24,22 @@
       min-width: 320px;
       max-width: 420px;
     }
+
     h1 {
       margin: 0 0 16px;
       font-size: 20px;
       text-align: center;
       color: #223f79;
     }
+
     .btn-row {
       display: flex;
       gap: 8px;
-      margin-bottom: 16px;
+      margin-bottom: 12px;
       flex-wrap: wrap;
       justify-content: center;
     }
+
     button {
       padding: 8px 14px;
       border-radius: 8px;
@@ -45,39 +48,50 @@
       font-size: 14px;
       min-width: 90px;
     }
-    button.primary {
-      background: #2563eb;
-      color: #ffffff;
-    }
-    button.danger {
-      background: #dc2626;
-      color: #ffffff;
-    }
-    button.neutral {
-      background: #e5e7eb;
-      color: #111827;
-    }
+
+    button.primary { background: #2563eb; color: #ffffff; }
+    button.danger  { background: #dc2626; color: #ffffff; }
+    button.neutral { background: #e5e7eb; color: #111827; }
+
     button:disabled {
       opacity: 0.6;
       cursor: default;
     }
+
+    .lr-block {
+      display: flex;
+      justify-content: space-around;
+      margin: 12px 0;
+    }
+
+    .lr {
+      text-align: center;
+    }
+
+    .led {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      margin: 4px auto 8px;
+      background: #777;
+    }
+
     .volume-block {
       margin-top: 12px;
     }
+
     .volume-label {
       font-size: 13px;
       margin-bottom: 4px;
       color: #374151;
       display: flex;
       justify-content: space-between;
-      align-items: center;
     }
-    .volume-value {
-      font-variant-numeric: tabular-nums;
-    }
+
     input[type="range"] {
       width: 100%;
     }
+
     .status {
       margin-top: 12px;
       font-size: 12px;
@@ -87,161 +101,104 @@
     }
   </style>
 </head>
+
 <body>
-  <div class="card">
-    <h1>Audio Check Control</h1>
+<div class="card">
+  <h1>Audio Check Control</h1>
 
-    <div class="btn-row">
-      <button id="btn-play" class="primary">PLAY</button>
-      <button id="btn-stop" class="danger">STOP</button>
-    </div>
-
-    <div class="btn-row">
-      <button id="btn-mute" class="neutral">Mute</button>
-      <button id="btn-unmute" class="neutral">Unmute</button>
-    </div>
-
-    <div class="btn2-row">
-      <button id="btn-mute-l">Mute L</button>
-      <button id="btn-unmute-l">Unmute L</button>
-      <button id="btn-mute-r">Mute R</button>
-      <button id="btn-unmute-r">Unmute R</button>
-    </div>
-
-    <div class="volume-block">
-      <div class="volume-label">
-        <span>Volume</span>
-        <span class="volume-value" id="vol-label">50%</span>
-      </div>
-      <input
-        id="vol-slider"
-        type="range"
-        min="0"
-        max="100"
-        value="50"
-      />
-    </div>
-
-    <div class="status" id="status"></div>
+  <!-- PLAY / STOP -->
+  <div class="btn-row">
+    <button id="btn-play" class="primary">PLAY</button>
+    <button id="btn-stop" class="danger">STOP</button>
   </div>
 
-  <script>
-    let muteL = false;
-    let muteR = false;
+  <!-- 全体ミュート -->
+  <div class="btn-row">
+    <button id="btn-mute" class="neutral">Mute</button>
+    <button id="btn-unmute" class="neutral">Unmute</button>
+  </div>
 
-    const btnPlay = document.getElementById("btn-play");
-    const btnStop = document.getElementById("btn-stop");
-    const btnMute = document.getElementById("btn-mute");
-    const btnUnmute = document.getElementById("btn-unmute");
-    const volSlider = document.getElementById("vol-slider");
-    const volLabel = document.getElementById("vol-label");
-    const statusEl = document.getElementById("status");
+  <!-- L / R -->
+  <div class="lr-block">
+    <div class="lr">
+      <div>L</div>
+      <div id="ledL" class="led"></div>
+      <button id="btn-mute-l">Mute L</button>
+    </div>
 
-    function setStatus(msg) {
-      const now = new Date();
-      const t =
-        now.toLocaleTimeString("ja-JP", { hour12: false }) +
-        " - " +
-        msg;
-      statusEl.textContent = t;
-      console.log(msg);
-    }
+    <div class="lr">
+      <div>R</div>
+      <div id="ledR" class="led"></div>
+      <button id="btn-mute-r">Mute R</button>
+    </div>
+  </div>
 
-    async function apiPost(path, body) {
-      try {
-        const res = await fetch(path, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: body ? JSON.stringify(body) : "{}",
-        });
-        const json = await res.json().catch(() => ({}));
-        if (!res.ok || json.ok === false) {
-          console.error("API error", path, json);
-          setStatus(`API error: ${path}`);
-        }
-        return json;
-      } catch (e) {
-        console.error("fetch error", e);
-        setStatus(`通信エラー: ${path}`);
-        throw e;
-      }
-    }
-    async function applyMuteLR() {
-      await apiPost("/api/mute_lr", { left: muteL, right: muteR });
-    }
+  <!-- Volume -->
+  <div class="volume-block">
+    <div class="volume-label">
+      <span>Volume</span>
+      <span id="vol-label">--%</span>
+    </div>
+    <input id="vol-slider" type="range" min="0" max="100" value="80" />
+  </div>
 
-    btnPlay.addEventListener("click", async () => {
-      setStatus("PLAY 要求中...");
-      await apiPost("/api/play/start");
-      // 再生時に自動でミュート解除する実装ならここで何もしなくてOK
-      setStatus("PLAY 送信しました");
-    });
+  <div class="status" id="status"></div>
+</div>
 
-    btnStop.addEventListener("click", async () => {
-      setStatus("STOP 要求中...");
-      await apiPost("/api/play/stop");
-      setStatus("STOP 送信しました");
-    });
+<script>
+let st = { playing:false, volume:80, mute_left:false, mute_right:false };
 
-    btnMute.addEventListener("click", async () => {
-      setStatus("Mute 要求中...");
-      await apiPost("/api/mute");
-      setStatus("Muted");
-    });
+function setLed(el, on) {
+  el.style.background = on ? "#22c55e" : "#777"; // 緑=音出る
+}
 
-    btnUnmute.addEventListener("click", async () => {
-      setStatus("Unmute 要求中...");
-      await apiPost("/api/unmute");
-      setStatus("Unmuted");
-    });
+async function api(url, body) {
+  await fetch(url, {
+    method: "POST",
+    headers: {"Content-Type":"application/json"},
+    body: body ? JSON.stringify(body) : null
+  });
+}
 
-    document.getElementById("btn-mute-l").addEventListener("click", async () => {
-      muteL = true;
-      await applyMuteLR();
-      setStatus("Left muted");
-    });
+async function refresh() {
+  try {
+    const r = await fetch("/api/status");
+    st = await r.json();
 
-    document.getElementById("btn-unmute-l").addEventListener("click", async () => {
-      muteL = false;
-      await applyMuteLR();
-      setStatus("Left unmuted");
-    });
+    setLed(document.getElementById("ledL"), !st.mute_left);
+    setLed(document.getElementById("ledR"), !st.mute_right);
 
-    document.getElementById("btn-mute-r").addEventListener("click", async () => {
-      muteR = true;
-      await applyMuteLR();
-      setStatus("Right muted");
-    });
+    document.getElementById("vol-label").textContent = st.volume + "%";
+    document.getElementById("vol-slider").value = st.volume;
 
-    document.getElementById("btn-unmute-r").addEventListener("click", async () => {
-      muteR = false;
-      await applyMuteLR();
-      setStatus("Right unmuted");
-    });
+    document.getElementById("status").textContent =
+      st.playing ? "Playing" : "Stopped";
+  } catch {
+    document.getElementById("status").textContent = "Disconnected";
+  }
+}
 
-    // ボリュームスライダー（簡易デバウンス付き）
-    let volTimer = null;
-    volSlider.addEventListener("input", () => {
-      const v = Number(volSlider.value);
-      volLabel.textContent = `${v}%`;
+// ---- ボタン ----
+document.getElementById("btn-play").onclick  = () => api("/api/play/start");
+document.getElementById("btn-stop").onclick  = () => api("/api/play/stop");
 
-      if (volTimer) {
-        clearTimeout(volTimer);
-      }
-      volTimer = setTimeout(async () => {
-        setStatus(`Volume ${v}% に設定中...`);
-        await apiPost("/api/volume", { volume: v });
-        setStatus(`Volume を ${v}% に設定しました`);
-      }, 150); // 150ms くらいでバースト抑制
-    });
+document.getElementById("btn-mute").onclick = () =>
+  api("/api/mute_lr", { left: true, right: true });
+document.getElementById("btn-unmute").onclick = () =>
+  api("/api/mute_lr", { left: false, right: false });
 
-    // 初期状態として 50% をサーバに送っておく（任意）
-    window.addEventListener("load", () => {
-      const v = Number(volSlider.value);
-      apiPost("/api/volume", { volume: v }).then(() => {
-        setStatus(`初期 Volume を ${v}% に設定しました`);
-      });
-    });
-  </script>
+document.getElementById("btn-mute-l").onclick = () =>
+  api("/api/mute_lr", { left: !st.mute_left, right: st.mute_right });
+
+document.getElementById("btn-mute-r").onclick = () =>
+  api("/api/mute_lr", { left: st.mute_left, right: !st.mute_right });
+
+document.getElementById("vol-slider").oninput = e =>
+  api("/api/volume", { volume: Number(e.target.value) });
+
+// 初期化
+refresh();
+setInterval(refresh, 500);
+</script>
 </body>
 </html>
