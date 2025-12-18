@@ -152,6 +152,10 @@ function setLed(el, on) {
   el.style.background = on ? "#22c55e" : "#777"; // 緑=音出る
 }
 
+function setStatus(text) {
+  document.getElementById("status").textContent = text;
+}
+
 async function api(url, body) {
   await fetch(url, {
     method: "POST",
@@ -160,22 +164,42 @@ async function api(url, body) {
   });
 }
 
-async function refresh() {
-  try {
-    const r = await fetch("/api/status");
-    st = await r.json();
+function applyStatus(next) {
+  st = next;
 
-    setLed(document.getElementById("ledL"), !st.mute_left);
-    setLed(document.getElementById("ledR"), !st.mute_right);
+  setLed(document.getElementById("ledL"), !st.mute_left);
+  setLed(document.getElementById("ledR"), !st.mute_right);
 
-    document.getElementById("vol-label").textContent = st.volume + "%";
-    document.getElementById("vol-slider").value = st.volume;
+  document.getElementById("vol-label").textContent = st.volume + "%";
+  document.getElementById("vol-slider").value = st.volume;
 
-    document.getElementById("status").textContent =
-      st.playing ? "Playing" : "Stopped";
-  } catch {
-    document.getElementById("status").textContent = "Disconnected";
-  }
+  setStatus(st.playing ? "Playing" : "Stopped");
+}
+
+function connectWs() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/ws/status`);
+
+  ws.onopen = () => setStatus("Connected");
+
+  ws.onmessage = ev => {
+    try {
+      const data = JSON.parse(ev.data);
+      applyStatus(data);
+    } catch {
+      setStatus("Parse error");
+    }
+  };
+
+  ws.onclose = () => {
+    setStatus("Disconnected, retrying...");
+    setTimeout(connectWs, 1000);
+  };
+
+  ws.onerror = () => {
+    setStatus("WebSocket error");
+    ws.close();
+  };
 }
 
 // ---- ボタン ----
@@ -197,8 +221,8 @@ document.getElementById("vol-slider").oninput = e =>
   api("/api/volume", { volume: Number(e.target.value) });
 
 // 初期化
-refresh();
-setInterval(refresh, 500);
+setStatus("Connecting...");
+connectWs();
 </script>
 </body>
 </html>

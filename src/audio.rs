@@ -11,6 +11,7 @@ use alsa::pcm::{Access, Format, HwParams, PCM};
 use alsa::{Direction, ValueOr};
 use anyhow::Context;
 use tokio::sync::mpsc;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::{AudioCommand, AudioStatus}; // main.rs で定義している enum を参照
@@ -20,9 +21,14 @@ struct PlayHandle {
     handle: JoinHandle<anyhow::Result<()>>,
 }
 
-fn update_status(status: &Arc<Mutex<AudioStatus>>, f: impl FnOnce(&mut AudioStatus)) {
+fn update_status(
+    status: &Arc<Mutex<AudioStatus>>,
+    status_tx: &watch::Sender<AudioStatus>,
+    f: impl FnOnce(&mut AudioStatus),
+) {
     if let Ok(mut guard) = status.lock() {
         f(&mut guard);
+        let _ = status_tx.send(guard.clone());
     }
 }
 
@@ -30,6 +36,7 @@ fn update_status(status: &Arc<Mutex<AudioStatus>>, f: impl FnOnce(&mut AudioStat
 pub async fn run_audio_worker(
     mut cmd_rx: mpsc::Receiver<AudioCommand>,
     status: Arc<Mutex<AudioStatus>>,
+    status_tx: watch::Sender<AudioStatus>,
 ) -> anyhow::Result<()> {
     // 現在再生中のスレッド（なければ None）
     let mut current: Option<PlayHandle> = None;
@@ -45,9 +52,14 @@ pub async fn run_audio_worker(
                 // 再生開始前：ミュート解除（左右まとめて解除したいなら両方 false）
                 if let Err(e) = set_mute(false) {
                     eprintln!("[audio] auto-unmute failed: {e:?}");
+                } else {
+                    update_status(&status, &status_tx, |st| {
+                        st.mute_left = false;
+                        st.mute_right = false;
+                    });
                 }
 
-                update_status(&status, |st| st.playing = true);
+                update_status(&status, &status_tx, |st| st.playing = true);
 
                 let stop_flag = Arc::new(AtomicBool::new(false));
                 let stop_for_thread = stop_flag.clone();
@@ -59,22 +71,26 @@ pub async fn run_audio_worker(
             }
 
             AudioCommand::StopPlay => {
-                stop_playback(&mut current, &status).await;
+                stop_playback(&mut current, &status, &status_tx).await;
             }
 
             AudioCommand::SetChannelMute { left, right } => {
-                apply_channel_mute(&status, left, right);
+                apply_channel_mute(&status, &status_tx, left, right);
             }
         }
     }
 
     // チャンネルが close されたときの後始末
-    stop_playback(&mut current, &status).await;
+    stop_playback(&mut current, &status, &status_tx).await;
 
     Ok(())
 }
 
-async fn stop_playback(current: &mut Option<PlayHandle>, status: &Arc<Mutex<AudioStatus>>) {
+async fn stop_playback(
+    current: &mut Option<PlayHandle>,
+    status: &Arc<Mutex<AudioStatus>>,
+    status_tx: &watch::Sender<AudioStatus>,
+) {
     if let Some(p) = current.take() {
         p.stop_flag.store(true, Ordering::SeqCst);
 
@@ -84,20 +100,30 @@ async fn stop_playback(current: &mut Option<PlayHandle>, status: &Arc<Mutex<Audi
             Err(e) => eprintln!("[audio] join error: {e:?}"),
         }
 
-        update_status(status, |st| st.playing = false);
+        update_status(status, status_tx, |st| st.playing = false);
 
         // 停止時に自動ミュート（全体をミュートしたいならこれ）
         if let Err(e) = set_mute(true) {
             eprintln!("[audio] auto-mute failed: {e:?}");
+        } else {
+            update_status(status, status_tx, |st| {
+                st.mute_left = true;
+                st.mute_right = true;
+            });
         }
     } else {
         eprintln!("[audio] StopPlay but not playing");
     }
 }
 
-fn apply_channel_mute(status: &Arc<Mutex<AudioStatus>>, left: bool, right: bool) {
+fn apply_channel_mute(
+    status: &Arc<Mutex<AudioStatus>>,
+    status_tx: &watch::Sender<AudioStatus>,
+    left: bool,
+    right: bool,
+) {
     match set_channel_mute(left, right) {
-        Ok(()) => update_status(status, |st| {
+        Ok(()) => update_status(status, status_tx, |st| {
             st.mute_left = left;
             st.mute_right = right;
         }),

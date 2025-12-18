@@ -2,25 +2,28 @@ mod audio;
 
 use std::sync::{Arc, Mutex};
 
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::{
     Json, Router,
     body::Body,
     extract::State,
     http::{StatusCode, Uri, header},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
+use futures_util::{SinkExt, StreamExt, stream::SplitSink};
 use mime_guess;
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 #[derive(Clone)]
 struct AppState {
     cmd_tx: mpsc::Sender<AudioCommand>,
     status: Arc<Mutex<AudioStatus>>,
+    status_tx: watch::Sender<AudioStatus>,
 }
 
 impl AppState {
@@ -34,7 +37,12 @@ impl AppState {
     fn update_status(&self, f: impl FnOnce(&mut AudioStatus)) {
         if let Ok(mut status) = self.status.lock() {
             f(&mut status);
+            let _ = self.status_tx.send(status.clone());
         }
+    }
+
+    fn subscribe_status(&self) -> watch::Receiver<AudioStatus> {
+        self.status_tx.subscribe()
     }
 }
 
@@ -107,18 +115,26 @@ async fn main() -> anyhow::Result<()> {
     let (cmd_tx, cmd_rx) = mpsc::channel::<AudioCommand>(16);
 
     let status = Arc::new(Mutex::new(AudioStatus::default()));
+    let (status_tx, _status_rx) = watch::channel(status.lock().unwrap().clone());
 
     // ALSA 再生ワーカー
     tokio::spawn({
         let status_for_worker = status.clone();
+        let status_tx_for_worker = status_tx.clone();
         async move {
-            if let Err(e) = audio::run_audio_worker(cmd_rx, status_for_worker).await {
+            if let Err(e) =
+                audio::run_audio_worker(cmd_rx, status_for_worker, status_tx_for_worker).await
+            {
                 eprintln!("audio worker error: {e:?}");
             }
         }
     });
 
-    let state = Arc::new(AppState { cmd_tx, status });
+    let state = Arc::new(AppState {
+        cmd_tx,
+        status,
+        status_tx,
+    });
 
     let app = Router::new()
         // API エンドポイント
@@ -127,6 +143,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/volume", post(set_volume))
         .route("/api/mute_lr", post(mute_lr))
         .route("/api/status", get(get_status))
+        .route("/ws/status", get(status_ws))
         // WebUI (埋め込み静的ファイルを返す)
         // ※ 最後の catch-all として定義
         .route("/", get(embedded_asset))
@@ -185,6 +202,40 @@ async fn set_volume(
 async fn get_status(State(state): State<Arc<AppState>>) -> Json<AudioStatus> {
     let st = state.status.lock().unwrap().clone();
     Json(st)
+}
+
+async fn status_ws(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    ws.on_upgrade(|socket| handle_status_ws(socket, state))
+}
+
+async fn handle_status_ws(socket: WebSocket, state: Arc<AppState>) {
+    let (mut sender, _receiver) = socket.split();
+    let mut rx = state.subscribe_status();
+
+    async fn send_status(sender: &mut SplitSink<WebSocket, Message>, status: AudioStatus) -> bool {
+        let payload = match serde_json::to_string(&status) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("[ws] failed to serialize status: {e:?}");
+                return false;
+            }
+        };
+        sender.send(Message::Text(payload)).await.is_ok()
+    }
+
+    // まず現在値を送信
+    let initial = rx.borrow().clone(); // drop borrow before await
+    if !send_status(&mut sender, initial).await {
+        return;
+    }
+
+    // 変更があるたびに送信
+    while rx.changed().await.is_ok() {
+        let status = rx.borrow().clone(); // drop borrow before await
+        if !send_status(&mut sender, status).await {
+            break;
+        }
+    }
 }
 
 // ---- 埋め込み静的ファイル配信 ----
